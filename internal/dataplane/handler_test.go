@@ -394,6 +394,44 @@ func TestRouteRequestBodyBoundAppliesAfterProviderRewrite(t *testing.T) {
 	}
 }
 
+func TestConfiguredRequestBodyLimitReplacesAdapterDefault(t *testing.T) {
+	body := `{"model":"client-model","messages":[{"role":"user","content":"` + strings.Repeat("a", 1<<20) + `"}]}`
+	for _, test := range []struct {
+		name   string
+		limit  int64
+		status int
+	}{
+		{name: "adapter default", limit: 0, status: http.StatusBadRequest},
+		{name: "configured limit", limit: 2 << 20, status: http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newHandlerFixture(t)
+			fixture.maximumRequestBody = test.limit
+			fixture.relayer.body = `{}`
+			fixture.relayer.outcome = upstream.RelayOutcome{StatusCode: http.StatusOK, BodyBytes: 2, ClientStarted: true}
+			request := fixture.request(t)
+			request.Body = io.NopCloser(strings.NewReader(body))
+			request.ContentLength = int64(len(body))
+			handler := fixture.handler(t)
+
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if test.status == http.StatusBadRequest {
+				assertProblemCode(t, response, "request_invalid", http.StatusBadRequest)
+				if fixture.quotas.reserveCalls != 0 || fixture.targets.calls != 0 {
+					t.Fatalf("oversized body reached quota/target = %d/%d", fixture.quotas.reserveCalls, fixture.targets.calls)
+				}
+				return
+			}
+			if response.Code != test.status || fixture.quotas.reserveCalls != 1 || fixture.targets.calls != 1 {
+				t.Fatalf("configured body limit status/quota/target = %d/%d/%d",
+					response.Code, fixture.quotas.reserveCalls, fixture.targets.calls)
+			}
+		})
+	}
+}
+
 func TestRouteRequestBoundsAllowExactCanonicalHeadersAndRewrittenBody(t *testing.T) {
 	fixture := newHandlerFixture(t)
 	request := fixture.request(t)
@@ -3955,6 +3993,7 @@ type handlerFixture struct {
 	relayer             *fakeRelayer
 	telemetry           *telemetry.Registry
 	circuitObservations policy.CircuitObservationConfig
+	maximumRequestBody  int64
 }
 
 func newHandlerFixture(t *testing.T) *handlerFixture {
@@ -3998,8 +4037,9 @@ func (fixture *handlerFixture) handler(t *testing.T) *Handler {
 		Configuration: fixture.snapshots, Policies: fixture.policies,
 		Quotas: fixture.quotas, Secrets: fixture.secret, Targets: fixture.targets,
 		Relayer: fixture.relayer, Telemetry: fixture.telemetry, PublicOrigin: "https://gateway.example",
-		CircuitObservations: fixture.circuitObservations,
-		Now:                 func() time.Time { return fixture.now },
+		CircuitObservations:     fixture.circuitObservations,
+		MaximumRequestBodyBytes: fixture.maximumRequestBody,
+		Now:                     func() time.Time { return fixture.now },
 	})
 	if err != nil {
 		t.Fatalf("construct handler: %v", err)

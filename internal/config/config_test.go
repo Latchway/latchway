@@ -196,3 +196,31 @@ func TestLoadRefusesAnIncompleteOrPlaintextRelay(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadMaxRequestBodyBytes(t *testing.T) {
+	t.Setenv("LATCHWAY_DATABASE_URL", "postgres://localhost/latchway")
+	t.Setenv("LATCHWAY_MAX_REQUEST_BODY_BYTES", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.MaxRequestBodyBytes != 1<<20 {
+		t.Fatalf("default max request body = %d, want %d", cfg.MaxRequestBodyBytes, 1<<20)
+	}
+
+	t.Setenv("LATCHWAY_MAX_REQUEST_BODY_BYTES", "5242880")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with override error: %v", err)
+	}
+	if cfg.MaxRequestBodyBytes != 5<<20 {
+		t.Fatalf("overridden max request body = %d, want %d", cfg.MaxRequestBodyBytes, 5<<20)
+	}
+
+	for _, value := range []string{"0", "-1", "large", "104857601"} {
+		t.Setenv("LATCHWAY_MAX_REQUEST_BODY_BYTES", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LATCHWAY_MAX_REQUEST_BODY_BYTES") {
+			t.Fatalf("max request body %q error = %v", value, err)
+		}
+	}
+}
