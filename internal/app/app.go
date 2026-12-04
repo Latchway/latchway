@@ -313,6 +313,7 @@ func newAPIRuntime(
 		Configuration: configurationStore, Policies: policyEngine,
 		Quotas: quotaStore, Secrets: secretStore, Targets: targetCache,
 		Telemetry: observability, PublicOrigin: cfg.PublicOrigin,
+		MaximumRequestBodyBytes: cfg.MaxRequestBodyBytes,
 	})
 	if err != nil {
 		_ = targetCache.Close()

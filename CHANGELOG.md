@@ -4,6 +4,13 @@ All notable project changes will be documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `LATCHWAY_MAX_REQUEST_BODY_BYTES` sets the largest data-plane request body
+  the protocol adapters inspect, from 1 byte through 100 MiB. The default stays
+  1 MiB, so image-bearing features can now accept larger bodies only when an
+  operator raises it; per-feature `request_bytes` limits still apply.
+
 ## [1.2.0] - 2026-10-30
 
 ### Added

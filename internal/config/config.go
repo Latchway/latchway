@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/latchway/latchway/internal/mail"
+	"github.com/latchway/latchway/internal/protocol"
 )
 
 // Role selects which process responsibilities are active.
@@ -39,9 +40,15 @@ type Config struct {
 	PublicOrigin            string
 	AdminBootstrapToken     string
 	AdminSessionLifetime    time.Duration
+	// MaxRequestBodyBytes bounds every data-plane request body before protocol
+	// inspection. Zero keeps each protocol adapter's 1 MiB default; limit plans
+	// can still impose smaller per-feature request_bytes guards.
+	MaxRequestBodyBytes int64
 	// SMTP is the relay for invitation emails; a zero Host leaves email off.
 	SMTP mail.Config
 }
+
+const defaultMaxRequestBodyBytes = 1 << 20
 
 // Load reads process configuration from environment variables.
 func Load() (Config, error) {
@@ -56,6 +63,10 @@ func Load() (Config, error) {
 		defaultDBCompletionConnections(maxConnections),
 	)
 	adminSessionLifetime, adminSessionErr := parseDurationEnv("LATCHWAY_ADMIN_SESSION_LIFETIME", 12*time.Hour)
+	maxRequestBodyBytes, maxRequestBodyErr := parseIntEnv("LATCHWAY_MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes)
+	if maxRequestBodyErr == nil && maxRequestBodyBytes <= 0 {
+		maxRequestBodyErr = errors.New("LATCHWAY_MAX_REQUEST_BODY_BYTES must be a positive integer")
+	}
 	publicOrigin := envOr("LATCHWAY_PUBLIC_ORIGIN", "http://"+net.JoinHostPort("localhost", port))
 	smtpTLS := mail.TLSMode(strings.ToLower(envOr("LATCHWAY_SMTP_TLS", string(mail.TLSStartTLS))))
 	defaultSMTPPort := 587
@@ -77,13 +88,14 @@ func Load() (Config, error) {
 		PublicOrigin:            publicOrigin,
 		AdminBootstrapToken:     os.Getenv("LATCHWAY_ADMIN_BOOTSTRAP_TOKEN"),
 		AdminSessionLifetime:    adminSessionLifetime,
+		MaxRequestBodyBytes:     int64(maxRequestBodyBytes),
 		SMTP: mail.Config{
 			Host: strings.TrimSpace(os.Getenv("LATCHWAY_SMTP_HOST")), Port: smtpPort,
 			Username: os.Getenv("LATCHWAY_SMTP_USERNAME"), Password: os.Getenv("LATCHWAY_SMTP_PASSWORD"),
 			From: strings.TrimSpace(os.Getenv("LATCHWAY_SMTP_FROM")), TLS: smtpTLS,
 		},
 	}
-	if err := errors.Join(migrateErr, shutdownErr, readErr, idleErr, maxConnectionsErr, completionConnectionsErr, adminSessionErr, smtpPortErr, cfg.Validate()); err != nil {
+	if err := errors.Join(migrateErr, shutdownErr, readErr, idleErr, maxConnectionsErr, completionConnectionsErr, adminSessionErr, maxRequestBodyErr, smtpPortErr, cfg.Validate()); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -122,6 +134,9 @@ func (c Config) Validate() error {
 	}
 	if c.DBCompletionConnections < 1 || c.DBCompletionConnections >= c.DBMaxConnections {
 		errs = append(errs, errors.New("database completion connections must be at least 1 and less than database max connections"))
+	}
+	if c.MaxRequestBodyBytes < 0 || c.MaxRequestBodyBytes > protocol.MaximumMeasuredRequestBytes {
+		errs = append(errs, fmt.Errorf("LATCHWAY_MAX_REQUEST_BODY_BYTES must be from 1 through %d", protocol.MaximumMeasuredRequestBytes))
 	}
 	origin, originErr := url.Parse(c.PublicOrigin)
 	if originErr != nil || origin.Scheme == "" || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
